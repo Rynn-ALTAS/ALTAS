@@ -167,7 +167,13 @@ fun AltasScreen(onSpeak: (String) -> Unit, onStop: () -> Unit) {
                 TextButton(onClick = {
                     if (input.isNotBlank()) {
                         messages.add(Message(input, true))
-                        val reply = "You said: $input"
+                        val text = input.lowercase()
+val reply = when {
+    "hello" in text || "hi" in text -> "Hello, Rynn. How can I help you?"
+    "your name" in text -> "I am ALTAS, your Advanced Life Technology Artificial System."
+    "thank" in text -> "You're welcome, Rynn."
+    else -> "I heard you, but my AI brain is not connected yet."
+}
                         messages.add(Message(reply, false))
                         if (voiceOn) onSpeak(reply)
                         input = ""
