@@ -110,8 +110,13 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             override fun onBufferReceived(buffer: ByteArray?) {}
             override fun onEndOfSpeech() { onState(false) }
             override fun onError(error: Int) {
-                onState(false)
-                onFail()
+    onState(false)
+    android.widget.Toast.makeText(
+        this@MainActivity,
+        "Mic error code: $error",
+        android.widget.Toast.LENGTH_LONG
+    ).show()
+    onFail()
             }
             override fun onResults(results: Bundle?) {
                 onState(false)
