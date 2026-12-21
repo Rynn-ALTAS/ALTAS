@@ -1,6 +1,7 @@
 package com.altas.app
 
 import android.os.Bundle
+import android.speech.tts.TextToSpeech
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
@@ -17,6 +18,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import java.util.Locale
 
 val Gold = Color(0xFFD4AF37)
 val Black = Color(0xFF0A0A0A)
@@ -24,19 +26,51 @@ val DarkGray = Color(0xFF1A1A1A)
 
 data class Message(val text: String, val fromUser: Boolean)
 
-class MainActivity : ComponentActivity() {
+class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
+
+    private var tts: TextToSpeech? = null
+    private var ttsReady = false
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent { AltasScreen() }
+        tts = TextToSpeech(this, this)
+        setContent {
+            AltasScreen(
+                onSpeak = { speak(it) },
+                onStop = { tts?.stop() }
+            )
+        }
+    }
+
+    override fun onInit(status: Int) {
+        if (status == TextToSpeech.SUCCESS) {
+            tts?.language = Locale.US
+            tts?.setPitch(1.15f)
+            tts?.setSpeechRate(0.95f)
+            ttsReady = true
+        }
+    }
+
+    private fun speak(text: String) {
+        if (ttsReady) {
+            tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "altas")
+        }
+    }
+
+    override fun onDestroy() {
+        tts?.stop()
+        tts?.shutdown()
+        super.onDestroy()
     }
 }
 
 @Composable
-fun AltasScreen() {
+fun AltasScreen(onSpeak: (String) -> Unit, onStop: () -> Unit) {
     val messages = remember {
         mutableStateListOf(Message("Hello. I am ALTAS. How can I help you?", false))
     }
     var input by remember { mutableStateOf("") }
+    var voiceOn by remember { mutableStateOf(true) }
 
     Column(
         modifier = Modifier
@@ -46,15 +80,32 @@ fun AltasScreen() {
             .navigationBarsPadding()
             .imePadding()
     ) {
-        Text(
-            text = "ALTAS",
-            color = Gold,
-            fontSize = 28.sp,
-            fontWeight = FontWeight.Bold,
+        Box(
             modifier = Modifier
-                .align(Alignment.CenterHorizontally)
+                .fillMaxWidth()
                 .padding(16.dp)
-        )
+        ) {
+            Text(
+                text = "ALTAS",
+                color = Gold,
+                fontSize = 28.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.align(Alignment.Center)
+            )
+            TextButton(
+                onClick = {
+                    voiceOn = !voiceOn
+                    if (!voiceOn) onStop()
+                },
+                modifier = Modifier.align(Alignment.CenterEnd)
+            ) {
+                Text(
+                    text = if (voiceOn) "Voice: ON" else "Voice: OFF",
+                    color = Gold,
+                    fontSize = 12.sp
+                )
+            }
+        }
 
         LazyColumn(
             modifier = Modifier
@@ -116,7 +167,9 @@ fun AltasScreen() {
                 TextButton(onClick = {
                     if (input.isNotBlank()) {
                         messages.add(Message(input, true))
-                        messages.add(Message("Voice and AI are coming in later stages.", false))
+                        val reply = "You said: $input"
+                        messages.add(Message(reply, false))
+                        if (voiceOn) onSpeak(reply)
                         input = ""
                     }
                 }) {
