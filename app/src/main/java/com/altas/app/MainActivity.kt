@@ -1,9 +1,16 @@
 package com.altas.app
 
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Bundle
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -30,6 +37,14 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
 
     private var tts: TextToSpeech? = null
     private var ttsReady = false
+    private var recognizer: SpeechRecognizer? = null
+    private var pendingStart: (() -> Unit)? = null
+
+    private val micPermission =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            if (granted) pendingStart?.invoke()
+            pendingStart = null
+        }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -37,7 +52,10 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         setContent {
             AltasScreen(
                 onSpeak = { speak(it) },
-                onStop = { tts?.stop() }
+                onStop = { tts?.stop() },
+                onListen = { onHeard, onState, onFail ->
+                    startListening(onHeard, onState, onFail)
+                }
             )
         }
     }
@@ -57,7 +75,66 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         }
     }
 
+    private fun startListening(
+        onHeard: (String) -> Unit,
+        onState: (Boolean) -> Unit,
+        onFail: () -> Unit
+    ) {
+        val start = { beginListening(onHeard, onState, onFail) }
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+            == PackageManager.PERMISSION_GRANTED
+        ) {
+            start()
+        } else {
+            pendingStart = start
+            micPermission.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    private fun beginListening(
+        onHeard: (String) -> Unit,
+        onState: (Boolean) -> Unit,
+        onFail: () -> Unit
+    ) {
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            onFail()
+            return
+        }
+        tts?.stop()
+        recognizer?.destroy()
+        recognizer = SpeechRecognizer.createSpeechRecognizer(this)
+        recognizer?.setRecognitionListener(object : RecognitionListener {
+            override fun onReadyForSpeech(params: Bundle?) { onState(true) }
+            override fun onBeginningOfSpeech() {}
+            override fun onRmsChanged(rmsdB: Float) {}
+            override fun onBufferReceived(buffer: ByteArray?) {}
+            override fun onEndOfSpeech() { onState(false) }
+            override fun onError(error: Int) {
+                onState(false)
+                onFail()
+            }
+            override fun onResults(results: Bundle?) {
+                onState(false)
+                val text = results
+                    ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                    ?.firstOrNull()
+                if (!text.isNullOrBlank()) onHeard(text) else onFail()
+            }
+            override fun onPartialResults(partialResults: Bundle?) {}
+            override fun onEvent(eventType: Int, params: Bundle?) {}
+        })
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(
+                RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
+            )
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-US")
+        }
+        recognizer?.startListening(intent)
+    }
+
     override fun onDestroy() {
+        recognizer?.destroy()
         tts?.stop()
         tts?.shutdown()
         super.onDestroy()
@@ -65,12 +142,31 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
 }
 
 @Composable
-fun AltasScreen(onSpeak: (String) -> Unit, onStop: () -> Unit) {
+fun AltasScreen(
+    onSpeak: (String) -> Unit,
+    onStop: () -> Unit,
+    onListen: ((String) -> Unit, (Boolean) -> Unit, () -> Unit) -> Unit
+) {
     val messages = remember {
         mutableStateListOf(Message("Hello. I am ALTAS. How can I help you?", false))
     }
     var input by remember { mutableStateOf("") }
     var voiceOn by remember { mutableStateOf(true) }
+    var listening by remember { mutableStateOf(false) }
+
+    fun send(text: String) {
+        messages.add(Message(text, true))
+        val lower = text.lowercase()
+        val words = lower.split(Regex("[^a-z]+"))
+        val reply = when {
+            "hello" in words || "hi" in words -> "Hello, Rynn. How can I help you?"
+            "your name" in lower -> "I am ALTAS, your Advanced Life Technology Artificial System."
+            "thank" in lower -> "You're welcome, Rynn."
+            else -> "I heard you, but my AI brain is not connected yet."
+        }
+        messages.add(Message(reply, false))
+        if (voiceOn) onSpeak(reply)
+    }
 
     Column(
         modifier = Modifier
@@ -148,7 +244,12 @@ fun AltasScreen(onSpeak: (String) -> Unit, onStop: () -> Unit) {
                 value = input,
                 onValueChange = { input = it },
                 modifier = Modifier.weight(1f),
-                placeholder = { Text("Message ALTAS...", color = Color.Gray) },
+                placeholder = {
+                    Text(
+                        if (listening) "Listening..." else "Message ALTAS...",
+                        color = Color.Gray
+                    )
+                },
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedTextColor = Gold,
                     unfocusedTextColor = Gold,
@@ -157,25 +258,45 @@ fun AltasScreen(onSpeak: (String) -> Unit, onStop: () -> Unit) {
                     cursorColor = Gold
                 )
             )
-            Spacer(Modifier.width(8.dp))
+            Spacer(Modifier.width(6.dp))
             Box(
                 modifier = Modifier
-                    .size(52.dp)
+                    .size(48.dp)
+                    .background(
+                        if (listening) Gold else Gold.copy(alpha = 0.3f),
+                        CircleShape
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                TextButton(onClick = {
+                    onListen(
+                        { heard -> send(heard) },
+                        { state -> listening = state },
+                        {
+                            messages.add(
+                                Message("I could not hear that. Please try again.", false)
+                            )
+                        }
+                    )
+                }) {
+                    Text(
+                        if (listening) "..." else "Mic",
+                        color = if (listening) Black else Gold,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+            Spacer(Modifier.width(6.dp))
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
                     .background(Gold, CircleShape),
                 contentAlignment = Alignment.Center
             ) {
                 TextButton(onClick = {
                     if (input.isNotBlank()) {
-                        messages.add(Message(input, true))
-                        val text = input.lowercase()
-val reply = when {
-    "hello" in text || "hi" in text -> "Hello, Rynn. How can I help you?"
-    "your name" in text -> "I am ALTAS, your Advanced Life Technology Artificial System."
-    "thank" in text -> "You're welcome, Rynn."
-    else -> "I heard you, but my AI brain is not connected yet."
-}
-                        messages.add(Message(reply, false))
-                        if (voiceOn) onSpeak(reply)
+                        send(input)
                         input = ""
                     }
                 }) {
